@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TaskFlow</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: sans-serif; background: #f4f6fb; color: #333; }
+    .wrap { max-width: 560px; margin: 48px auto; padding: 0 20px; }
+    h1 { color: #1a73e8; margin-bottom: 4px; }
+    .sub { color: #999; font-size: 0.88em; margin-bottom: 24px; }
+    .pill { font-size: 0.78em; padding: 3px 10px; border-radius: 999px; margin-left: 8px; }
+    .pill.ok { background: #e8f5e9; color: #2e7d32; }
+    .pill.err { background: #fdecea; color: #c62828; }
+    .card { background: #fff; border-radius: 12px; box-shadow: 0 2px 12px rgba(0,0,0,.06); padding: 22px; }
+    form { display: flex; gap: 10px; margin-bottom: 16px; }
+    input[type=text] { flex: 1; padding: 11px 14px; border: 1px solid #ddd; border-radius: 8px; font-size: 1em; }
+    button.add { padding: 11px 18px; background: #1a73e8; color: #fff; border: none; border-radius: 8px; cursor: pointer; }
+    button.add:hover { background: #1558b0; }
+    .counter { font-size: 0.85em; color: #777; margin-bottom: 10px; }
+    ul { list-style: none; }
+    li { display: flex; align-items: center; gap: 12px; padding: 11px 4px; border-bottom: 1px solid #f0f0f0; }
+    li:last-child { border-bottom: none; }
+    li .check { width: 18px; height: 18px; cursor: pointer; }
+    li .titre { flex: 1; }
+    li.fait .titre { text-decoration: line-through; color: #aaa; }
+    li .date { color: #ccc; font-size: 0.75em; }
+    li .del { background: none; border: none; color: #ccc; cursor: pointer; font-size: 1.2em; padding: 2px 8px; }
+    li .del:hover { color: #e53935; }
+    .vide { color: #ccc; font-style: italic; text-align: center; padding: 24px 0; }
+    .error { color: #c62828; background: #fdecea; padding: 10px 14px; border-radius: 8px; margin-bottom: 14px; font-size: 0.9em; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>TaskFlow <span id="status" class="pill">...</span></h1>
+    <div class="sub">Frontend Nginx - Backend Node.js - Cache Redis</div>
+
+    <div class="card">
+      <div id="error" class="error" style="display:none"></div>
+      <form id="form">
+        <input id="input" type="text" placeholder="Nouvelle tache..." autofocus />
+        <button class="add" type="submit">Ajouter</button>
+      </form>
+      <div id="counter" class="counter"></div>
+      <ul id="liste"><li class="vide">Chargement...</li></ul>
+    </div>
+  </div>
+
+  <script>
+    // adresse du backend (publie sur le port 3001 par docker-compose)
+    const API = "http://localhost:3001";
+
+    const statusEl = document.getElementById("status");
+    const errorEl = document.getElementById("error");
+    const listeEl = document.getElementById("liste");
+    const counterEl = document.getElementById("counter");
+    const form = document.getElementById("form");
+    const input = document.getElementById("input");
+
+    function fmt(iso) { return new Date(iso).toLocaleString("fr-FR"); }
+
+    // affiche la liste des taches
+    function afficher(taches) {
+      const faites = taches.filter((t) => t.fait).length;
+      counterEl.textContent = taches.length ? taches.length + " tache(s), " + faites + " terminee(s)" : "";
+      if (taches.length === 0) {
+        listeEl.innerHTML = '<li class="vide">Aucune tache - ajoute la premiere !</li>';
+        return;
+      }
+      listeEl.innerHTML = taches.map((t) =>
+        '<li class="' + (t.fait ? "fait" : "") + '">' +
+          '<input class="check" type="checkbox" data-id="' + t.id + '" ' + (t.fait ? "checked" : "") + '>' +
+          '<span class="titre">' + t.titre + '</span>' +
+          '<span class="date">' + fmt(t.created_at) + '</span>' +
+          '<button class="del" data-del="' + t.id + '">&times;</button>' +
+        '</li>'
+      ).join("");
+    }
+
+    // va chercher les taches sur le backend
+    async function charger() {
+      try {
+        const res = await fetch(API + "/tasks");
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        errorEl.style.display = "none";
+        statusEl.textContent = "connecte";
+        statusEl.className = "pill ok";
+        afficher(await res.json());
+      } catch (err) {
+        statusEl.textContent = "hors ligne";
+        statusEl.className = "pill err";
+        errorEl.textContent = "Backend non joignable, verifie que les services tournent.";
+        errorEl.style.display = "block";
+      }
+    }
+
+    // ajout d'une tache
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const titre = input.value.trim();
+      if (!titre) return;
+      await fetch(API + "/tasks", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ titre }),
+      });
+      input.value = "";
+      charger();
+    });
+
+    // clic sur une case a cocher ou sur le bouton supprimer
+    listeEl.addEventListener("click", async (e) => {
+      const id = e.target.dataset.id || e.target.dataset.del;
+      if (!id) return;
+      const method = e.target.dataset.del ? "DELETE" : "PATCH";
+      await fetch(API + "/tasks/" + id, { method });
+      charger();
+    });
+
+    charger();
+  </script>
+</body>
+</html>

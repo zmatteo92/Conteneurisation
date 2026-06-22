@@ -1,0 +1,98 @@
+TP2 - Docker Compose : stack multi-services
+Reponses
+
+
+--- Ce qu'il faut faire ---
+
+On recupere une appli en 3 services deja containerises (les Dockerfiles de
+l'API et du frontend sont fournis). Le travail c'est d'ecrire le
+docker-compose.yml qui lance tout ensemble, puis d'ajouter le volume, le .env
+et enfin Adminer.
+
+
+--- Etape 1 : les 3 services ---
+
+J'ai cree un docker-compose.yml avec les services database, api et frontend.
+
+Quelques points importants :
+
+- L'API parle a la base avec le nom de service "database" (DB_HOST=database).
+  Dans un reseau Docker, on joint un autre container par son nom de service,
+  pas par une adresse IP.
+
+- Le frontend, lui, est servi par Nginx mais son code JavaScript tourne dans
+  le navigateur. Donc quand il appelle http://localhost:3000, ce localhost
+  c'est ma machine, pas le reseau Docker. C'est pour ca que l'API est publiee
+  sur le port 3000 de la machine.
+
+- La base de donnees n'a pas de "ports:". Elle n'est donc pas accessible
+  depuis l'exterieur, seulement par les autres containers du reseau.
+
+- frontend est sur le port 8080, api sur le port 3000.
+
+- J'ai ajoute "restart: on-failure" sur l'api comme demande, et en plus un
+  healthcheck sur la base avec "depends_on: condition: service_healthy". Comme
+  ca l'api ne demarre pas tant que PostgreSQL n'est pas vraiment pret, et elle
+  ne plante plus au demarrage.
+
+
+--- Etape 2 : volume + .env ---
+
+Volume :
+J'ai ajoute un volume nomme "db_data" monte sur /var/lib/postgresql/data.
+Grace a ca, les messages restent en place meme apres un "docker compose down"
+suivi d'un "docker compose up". Sans volume, les donnees seraient perdues a
+chaque arret.
+
+.env :
+Le mot de passe de la base ne doit pas apparaitre en clair dans le
+docker-compose.yml. Je l'ai mis dans un fichier .env (variable DB_PASSWORD), et
+dans le compose je l'appelle avec ${DB_PASSWORD}. J'ai aussi fait un
+.env.example (sans la vraie valeur) pour que quelqu'un qui clone le repo sache
+quelles variables creer, et un .gitignore qui ignore le .env pour ne pas
+pousser le vrai mot de passe sur GitHub.
+
+
+--- Etape 3 : Adminer ---
+
+J'ai ajoute Adminer comme 4e service avec l'image officielle "adminer". Il est
+accessible sur http://localhost:8081. Il se connecte a la base par le reseau
+Docker interne (le serveur est "database"). J'ai mis
+ADMINER_DEFAULT_SERVER=database pour pre-remplir le champ serveur.
+
+Connexion dans Adminer :
+- Systeme : PostgreSQL
+- Serveur : database
+- Utilisateur : tp2user
+- Mot de passe : la valeur de DB_PASSWORD
+- Base : tp2db
+La table "messages" est visible avec les donnees.
+
+
+--- Verifications (criteres de reussite) ---
+
+1) Frontend accessible
+   http://localhost:8080 affiche la page. OK
+
+2) API accessible
+   http://localhost:3000/health repond {"status":"ok"}. OK
+
+3) Communication API - base
+   En envoyant un message depuis le frontend, il s'affiche dans la liste. OK
+
+4) Base non exposee
+   Aucun "ports:" sur le service database, donc localhost:5432 ne repond pas. OK
+
+5) Adminer accessible
+   http://localhost:8081 affiche l'interface Adminer. OK
+
+6) Adminer connecte a la base
+   La table messages est visible dans Adminer. OK
+
+7) Donnees persistantes
+   Apres "docker compose down" puis "docker compose up -d", les messages sont
+   toujours la (grace au volume db_data). OK
+
+8) Pas de secret en dur
+   "grep -i password docker-compose.yml" ne montre que des references
+   ${DB_PASSWORD}, jamais le vrai mot de passe. OK

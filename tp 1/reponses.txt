@@ -1,0 +1,149 @@
+TP1 - Reparer une image Docker cassee
+Reponses
+
+
+--- Niveau 1 : Analyse ---
+
+J'ai repris le Dockerfile ligne par ligne pour trouver ce qui n'allait pas.
+Au final j'ai trouve 7 problemes. Pour chacun je dis la ligne, ce qui cloche
+et pourquoi c'est un souci en production.
+
+
+1) FROM node:18 (ligne 1)
+
+On part de node:18, qui est l'image complete basee sur Debian. Le souci c'est
+qu'elle pese dans les 1 Go. En prod ca veut dire une image super lourde, longue
+a telecharger et a deployer, et avec plein de paquets installes dont on n'a pas
+besoin (donc plus de risques cote securite).
+
+
+2) Les secrets en dur (lignes 6, 7 et 8)
+
+Les trois lignes ENV mettent la cle API, le mot de passe de la base et l'adresse
+de la base directement dans l'image. Ca c'est le plus gros probleme a mon avis :
+n'importe qui qui recupere l'image peut les lire avec docker history ou docker
+inspect. Un mot de passe n'a rien a faire dans une image, il doit etre donne au
+moment ou on lance le container.
+
+
+3) COPY . . (ligne 11)
+
+La on copie tout le projet d'un coup. Probleme : ca embarque des trucs inutiles
+ou sensibles comme node_modules, le .git, le .env ou le dossier data. Et surtout
+ce COPY est fait trop tot, avant l'install des dependances, ce qui casse le cache
+(j'explique au point suivant).
+
+
+4) npm install mal place (ligne 15)
+
+Comme le code est copie juste avant, le npm install se retrouve apres. Du coup
+des qu'on modifie une seule ligne de code, Docker considere que tout a change et
+relance l'install complete des dependances. C'est long pour rien. En plus il
+installe aussi nodemon, qui est une dependance de dev et qui ne sert pas en prod.
+
+
+5) Le gros apt-get install (lignes 19 a 25)
+
+On installe curl, wget, vim, git, htop et net-tools. Aucun de ces outils n'est
+utile pour faire tourner l'appli. Resultat : l'image grossit beaucoup et il y a
+plus de surface d'attaque. Le cache apt n'est meme pas nettoye apres.
+
+
+6) Le container tourne en root
+
+Il n'y a aucune ligne USER dans le Dockerfile, donc par defaut tout tourne en
+root. Si jamais l'appli se fait pirater, l'attaquant a directement les droits
+root dans le container. On veut eviter ca.
+
+
+7) Pas de .dockerignore
+
+Il manque le fichier .dockerignore. Sans lui, tout le dossier est envoye a Docker
+au moment du build (node_modules, .env, .git...). C'est lourd et ca peut faire
+passer des fichiers sensibles dans l'image.
+
+
+
+--- Niveau 2 : Reparation ---
+
+Voici le Dockerfile une fois corrige :
+
+    FROM node:18-alpine
+
+    WORKDIR /app
+
+    COPY package*.json ./
+    RUN npm install --omit=dev
+
+    COPY . .
+    RUN npm run build
+
+    # /app appartient a root apres les COPY, on le donne a node
+    RUN chown -R node:node /app
+    USER node
+
+    EXPOSE 3000
+    CMD ["node", "dist/index.js"]
+
+
+Et le .dockerignore :
+
+    node_modules
+    npm-debug.log
+    .env
+    .git
+    .gitignore
+    Dockerfile
+    .dockerignore
+    dist
+    data
+    *.log
+
+
+Ce que j'ai change et pourquoi :
+
+- Je suis passe sur node:18-alpine. C'est la meme version de Node mais en bien
+  plus leger, l'image finale tombe a 186 Mo au lieu de ~1 Go.
+
+- J'ai vire les trois ENV avec les secrets. Ils ne doivent pas etre dans l'image.
+
+- J'ai remis les choses dans le bon ordre : d'abord copier package*.json, puis
+  faire le npm install, et seulement apres copier le reste du code. Comme ca le
+  cache marche et l'install ne se relance pas a chaque modif. J'ai aussi mis
+  --omit=dev pour ne pas installer nodemon.
+
+- J'ai supprime tout le bloc apt-get, ces outils ne servent a rien ici.
+
+- J'ai ajoute chown -R node:node /app puis USER node pour ne plus tourner en
+  root. Le chown est important : sans lui l'appli plante au demarrage parce
+  qu'elle n'arrive pas a creer le dossier /app/data (il appartenait a root).
+
+
+
+--- Verifications ---
+
+Build :
+    docker build -t tp1:corrige .
+Le build passe par les 7 etapes sans erreur.
+
+Taille :
+    docker images tp1:corrige
+L'image fait 186 Mo, donc bien sous les 200 Mo demandes.
+
+Utilisateur :
+    docker run --rm tp1:corrige whoami
+Ca affiche "node", donc on ne tourne pas en root.
+
+Secrets :
+    docker inspect tp1:corrige --format '{{range .Config.Env}}{{println .}}{{end}}'
+On ne voit que PATH, NODE_VERSION et YARN_VERSION, qui viennent de l'image Node.
+Aucun API_KEY, DB_PASSWORD ou DB_HOST, les secrets ont bien disparu.
+
+Application :
+    docker run --rm -p 3000:3000 tp1:corrige
+Le serveur demarre sur le port 3000 et la page s'affiche bien sur
+http://localhost:3000.
+
+.dockerignore : present a la racine du projet.
+
+Tous les criteres du TP sont remplis.

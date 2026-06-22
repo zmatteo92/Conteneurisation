@@ -1,0 +1,109 @@
+TP3 - Conteneurisation de TaskFlow
+Reponses
+
+
+--- L'application ---
+
+TaskFlow est une appli de gestion de taches. Le frontend (page web servie par
+Nginx) permet d'ajouter une tache, de la cocher quand elle est faite et de la
+supprimer. Le backend (API Node.js) gere ces taches et les stocke dans Redis.
+
+Routes du backend :
+- GET    /health     -> etat du service
+- GET    /tasks      -> liste des taches
+- POST   /tasks      -> ajouter une tache
+- PATCH  /tasks/:id  -> cocher / decocher une tache
+- DELETE /tasks/:id  -> supprimer une tache
+
+
+--- Etape 1 : Dockerfile backend ---
+
+backend/Dockerfile :
+
+    FROM node:20-alpine
+    WORKDIR /app
+    COPY package*.json ./
+    RUN npm install
+    COPY . .
+    EXPOSE 3001
+    CMD ["npm", "start"]
+
+Points importants :
+- Image node:20-alpine (legere).
+- On copie package*.json avant le code pour profiter du cache Docker (npm
+  install ne se relance pas a chaque modif de code, comme au TP1).
+- On expose le port 3001, celui sur lequel ecoute l'API.
+- Pas de secret dans le Dockerfile, et node_modules n'est pas copie depuis la
+  machine (c'est le .dockerignore qui s'en charge).
+
+
+--- Etape 2 : Dockerfile frontend ---
+
+frontend/Dockerfile :
+
+    FROM nginx:alpine
+    COPY index.html /usr/share/nginx/html/index.html
+    EXPOSE 80
+
+On part de nginx:alpine, on copie la page dans le dossier servi par Nginx et on
+expose le port 80. Le code JavaScript de la page appelle le backend sur
+http://localhost:3001 (le backend est publie sur ce port par le compose).
+
+
+--- Etape 3 : docker-compose.yml ---
+
+Trois services :
+- frontend : build depuis ./frontend, publie sur 8080 (8080:80).
+- backend : build depuis ./backend, publie sur 3001 (3001:3001).
+- cache : image redis:7-alpine, AUCUN port publie (interne uniquement).
+
+Le backend recoit REDIS_HOST=cache et REDIS_PORT=6379 (avec valeurs par defaut
+si le .env ne les fournit pas). Redis utilise un volume nomme "redis_data" pour
+garder les donnees apres un redemarrage. Les trois services partagent le reseau
+"taskflow" et le backend a un depends_on sur cache.
+
+Point cle : le cache n'a pas de "ports:", donc Redis n'est pas accessible
+depuis la machine, seulement par le backend via le nom de service "cache".
+
+
+--- Etape 4 : .env.example et .dockerignore ---
+
+.env.example (modele sans valeur sensible) :
+
+    APP_ENV=local
+    BACKEND_PORT=3001
+    REDIS_HOST=cache
+    REDIS_PORT=6379
+    REDIS_PASSWORD=change-me-if-needed
+
+.dockerignore (dans chaque contexte de build, backend/ et frontend/) :
+
+    node_modules/
+    .env
+    *.log
+
+
+--- Verifications (criteres de reussite) ---
+
+1) Commande unique
+   "docker compose up --build" lance toute la stack depuis la racine. OK
+
+2) Frontend
+   http://localhost:8080 affiche l'interface de gestion des taches. OK
+
+3) Backend
+   http://localhost:3001/health repond {"status":"ok"}. OK
+
+4) Cache interne
+   Pas de "ports:" sur cache, donc Redis n'est pas expose ; seul le backend
+   l'utilise. OK
+
+5) Persistance
+   Volume nomme "redis_data" pour Redis : les taches survivent a un
+   "docker compose down" puis "docker compose up". OK
+
+6) Configuration
+   .env.example present, pas de secret en dur dans docker-compose.yml. OK
+
+7) Contexte Docker
+   .dockerignore present et coherent dans les deux contextes. OK
